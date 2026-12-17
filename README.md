@@ -1,42 +1,78 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+# 8-bit PWM Controller
 
-# Tiny Tapeout Verilog Project Template
+This Tiny Tapeout SKY130 design targets one tile and a 10 MHz input clock
+(100 ns). Its free-running 8-bit counter wraps from 255 to 0, giving a PWM
+period of 256 clocks (25.6 µs, or 39.0625 kHz at the target clock).
 
-- [Read the documentation for project](docs/info.md)
+```text
+ui_in[7:0] ──► 8-bit duty register ───┐
+uio_in[0] ───►       load enable     ├──► counter < duty ──► uo_out[0]
+                 8-bit counter ──────┘
+clk, rst_n ──► Both registers
+```
 
-## What is Tiny Tapeout?
+## Pins and operation
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+| Tiny Tapeout pin | Function |
+| --- | --- |
+| `clk` | Rising-edge clock, 10 MHz target |
+| `rst_n` | Active-low synchronous reset |
+| `ui_in[7:0]` | Duty data, bit 0 is the LSB |
+| `uio_in[0]` | Active-high load input |
+| `uo_out[0]` | PWM output |
+| `uo_out[7:1]` | Driven low |
+| `uio[7:1]` | Unused inputs. All `uio_oe` and `uio_out` bits are low. |
+| `ena` | Tiny Tapeout select, unused by the core |
 
-To learn more and get started, visit https://tinytapeout.com.
+Hold reset low across a rising clock edge to clear both registers. With reset
+released, raise load and hold the duty data stable across a rising edge to
+capture it. With load low, the duty register holds its value. The counter
+advances on every rising edge outside reset, including load edges.
 
-## Set up your Verilog project
+PWM is high while the unsigned counter is below the stored duty value. A
+constant duty value of N produces N high clocks per period. Zero gives 0% and
+255 gives 255/256 (about 99.61%). A load can change the pulse already in progress.
+For measurements, hold load low and measure a complete period after programming.
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Functional verification
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+With Python 3.11, Icarus Verilog and the packages in
+[test/requirements.txt](test/requirements.txt), run from the repository root.
 
-## Enable GitHub actions to build the results page
+```sh
+cd test
+make -B
+python -m cocotb_tools.check_results results.xml
+```
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+The cloud run passed both cocotb tests with zero failures or skips. The tests
+verified synchronous reset, reset priority, register load and hold, counter
+rollover, and unused pin states. At duty settings 0, 1, 64, 128, 192 and 255,
+each of two consecutive 256-clock periods had exactly the programmed number
+of high clocks. Verilator RTL lint also passed with the template filename
+warning disabled. Simulation generates `test/results.xml` and `test/tb.fst`.
 
-## Resources
+## Physical build and review
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+1. Push the feature branch to the repository. In **Actions**, open the
+   **test**, **docs**, and **gds** runs for that commit. The existing workflows
+   trigger on push. To rerun on demand, select the workflow and branch under
+   **Run workflow**. Expand the failed step first if a job fails.
+2. Download **tt_submission** from a successful **gds** run. Open its
+   `tt_submission/*.gds*` layout in KLayout, decompressing it first if needed.
+   Use **gds_render** for a PNG preview. For the interactive viewer, configure
+   **Settings → Pages → Build and deployment → Source → GitHub Actions** and
+   open the deployed Pages URL once the **viewer** job succeeds.
+3. Download **GDS_logs** and inspect the LibreLane outputs under
+   `runs/wokwi/`. Check the cell usage and routing summaries in the Actions
+   run. Review placed cell area and the die footprint against the one-tile
+   allocation. Check the STA reports for setup and hold at the reported
+   corners, using the 100 ns clock constraint. Review DRC and LVS reports
+   alongside the **precheck** job summary and **precheck_reports** artifact.
+   Review **gl_test** and **gatelevel_test_results** for the netlist simulation.
+4. Before fabrication, confirm the intended shuttle and its submission
+   requirements. Verify that GDS, precheck, gate-level simulation, timing,
+   and physical checks pass for the exact submission commit, and review the
+   pinout and datasheet. Fabrication requires a separate submission.
 
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Physical verification, timing, area, and one-tile fit await the hosted build.

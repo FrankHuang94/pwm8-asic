@@ -1,40 +1,76 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import Timer
+
+
+CLOCK_HALF_NS = 50
+
+
+def check_pins(dut, expected_pwm, context):
+    assert int(dut.uo_out.value) == expected_pwm, context
+    assert int(dut.uio_oe.value) == 0, "All bidirectional pins must be inputs"
+    assert int(dut.uio_out.value) == 0, "Unused bidirectional outputs must be low"
+
+
+async def cycle(dut, *, data=0, load=False, reset_n=True):
+    dut.clk.value = 0
+    dut.rst_n.value = int(reset_n)
+    dut.ui_in.value = data
+    dut.uio_in.value = 0xFE | int(load)
+    await Timer(CLOCK_HALF_NS, unit="ns")
+    dut.clk.value = 1
+    await Timer(CLOCK_HALF_NS, unit="ns")
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
-
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
-
-    # Reset
-    dut._log.info("Reset")
+async def test_reset_and_load(dut):
     dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
+    await cycle(dut, data=255, load=True, reset_n=False)
+    check_pins(dut, 0, "Reset takes precedence over load")
+    await cycle(dut, data=255)
+    check_pins(dut, 0, "Duty remains zero after reset")
+
+    await cycle(dut, data=64, load=True)
+    check_pins(dut, 1, "A load takes effect on the rising edge")
+    await cycle(dut, data=0)
+    check_pins(dut, 1, "Duty holds while load is low")
+
+    dut.clk.value = 0
     dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    dut.rst_n.value = 1
+    dut.ui_in.value = 255
+    dut.uio_in.value = 1
+    await Timer(CLOCK_HALF_NS, unit="ns")
+    check_pins(dut, 1, "Asserting synchronous reset before the edge leaves PWM high")
+    await cycle(dut, data=255, load=True, reset_n=False)
+    check_pins(dut, 0, "Rising edge under reset clears duty despite load")
 
-    dut._log.info("Test project behavior")
+    # Duty 2 loaded on the first edge after reset is high only at count 1.
+    await cycle(dut, data=2, load=True)
+    check_pins(dut, 1, "The first edge after reset advances count to 1")
+    await cycle(dut)
+    check_pins(dut, 0, "The second edge after reset advances count to 2")
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
+@cocotb.test()
+async def test_full_pwm_periods(dut):
+    dut.ena.value = 1
+    for duty in (0, 1, 64, 128, 192, 255):
+        await cycle(dut, reset_n=False)
+        for _ in range(255):
+            await cycle(dut)
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
-
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+        # Load at the wrap to count 0. Check two periods to verify repetition.
+        await cycle(dut, data=duty, load=True)
+        for period in range(2):
+            high_cycles = 0
+            for count in range(256):
+                check_pins(
+                    dut, int(count < duty),
+                    f"duty={duty}, period={period + 1}, count={count}",
+                )
+                high_cycles += int(dut.uo_out.value)
+                # Change the bus without loading to verify the register holds.
+                await cycle(dut, data=255 - duty)
+            assert high_cycles == duty, f"duty={duty}, high cycles={high_cycles}"
+            dut._log.info("Duty %d, period %d: %d/256 high", duty, period + 1, high_cycles)
